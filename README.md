@@ -1,6 +1,6 @@
 # STM32 - Nœud d'Actionnement Robotique (FreeRTOS & Bus CAN)
 
-> 🚧 **Statut du projet : En cours de développement** (Projet de Semestre 3 — IUT de Cachan, dans le cadre de la **Coupe de France de Robotique**).
+>  **Statut du projet : En cours de développement** (Projet de Semestre 3 — IUT de Cachan, dans le cadre de la **Coupe de France de Robotique**).
 
 Firmware embarqué développé en **C/C++ sur STM32** (VS Code / PlatformIO) sous **FreeRTOS**, dédié au pilotage temps réel d'actionneurs robotiques (servomoteurs intelligents et moteur pas à pas) et à la télémétrie sur **Bus CAN**.
 
