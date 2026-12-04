@@ -47,8 +47,8 @@ void setup()
     Mutex_servo=xSemaphoreCreateMutex();
     Can1.begin();
     Can1.setBaudRate(1000000);
-    queue_data = xQueueCreate(8, sizeof(CAN_message_t));
-    q_tx_msg = xQueueCreate(8, sizeof(CAN_message_t)); 
+    queue_data = xQueueCreate(4, sizeof(CAN_message_t));
+    q_tx_msg = xQueueCreate(4, sizeof(CAN_message_t)); 
    // q_envoie_pos = xQueueCreate(1, sizeof(CAN_message_t));
     q_dist_msg=xQueueCreate(3   , sizeof(CAN_message_t));
     q_angle_msg=xQueueCreate(3, sizeof(CAN_message_t));
@@ -66,11 +66,11 @@ void setup()
 
     stepper.enableOutputs();
 
-xTaskCreate(tacheCAN_RX,    "CAN_RX",    128, NULL, 1, NULL);
- xTaskCreate(passerelle_CAN, "passerelle", 256, NULL, 1, NULL);
- xTaskCreate(tacheCAN_TX,    "CAN_TX",    128, NULL, 1, NULL);
-xTaskCreate(gestion_servo,  "servo",   256  , NULL, 1, NULL);
-//xTaskCreate(gestion_moteur, "moteur",    256, NULL, 1, NULL);
+xTaskCreate(tacheCAN_RX,    "CAN_RX",    80, NULL, 3, NULL);
+ xTaskCreate(passerelle_CAN, "passerelle", 210, NULL, 2, NULL);
+ xTaskCreate(tacheCAN_TX,    "CAN_TX",    80, NULL, 2, NULL);
+xTaskCreate(gestion_servo,  "servo",   200  , NULL, 1, NULL);
+xTaskCreate(gestion_moteur, "moteur",    128, NULL, 4, NULL);
 
     vTaskStartScheduler(); // lance le scheduler
 
@@ -225,10 +225,10 @@ void envoie_ordre(int position_deg, float vitesse)
     int pos_brute_depart = my_servo.getPosition();
     int pos_deg_depart = (pos_brute_depart - 512) * 0.325;
     int delta_pos;
-    if (position_deg > 150)
-        position_deg = 150;
-    if (position_deg < -150)
-        position_deg = -150;
+    if (position_deg > 155)
+        position_deg = 155;
+    if (position_deg < -155)
+        position_deg = -155;
     position_brute = 512 + ((position_deg) / 0.325);
     delta_pos = abs(position_deg - pos_deg_depart);
     temps_ms = (delta_pos / vitesse) * 1000;
@@ -261,10 +261,10 @@ void gestion_moteur(void *pvParameters)
         pas = (uint16_t)(CAN_distance.buf[0] | (CAN_distance.buf[1] << 8));
         vitesse= (uint16_t)(CAN_distance.buf[2]);
         stepper.setMaxSpeed(vitesse); 
-        xSemaphoreTake(Mutex, portMAX_DELAY);
-        Serial.printf("la distance  est %d\n", pas);
-        Serial.printf("vitesse : %d\n", vitesse);
-        xSemaphoreGive(Mutex);
+        // xSemaphoreTake(Mutex, portMAX_DELAY);
+        // Serial.printf("la distance  est %d\n", pas);
+        // Serial.printf("vitesse : %d\n", vitesse);
+        // xSemaphoreGive(Mutex);
         stepper.move(pas);           
         }
          stepper.run();
