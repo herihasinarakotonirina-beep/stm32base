@@ -22,7 +22,9 @@ STM32_CAN Can1(CAN1, DEF); // PA 11 et 12
 QueueHandle_t queue_data; // file pour les trames recues
 QueueHandle_t q_envoie_pos; // file pour la position 
 QueueHandle_t q_tx_msg; // file pour les trames à envoyer
-QueueHandle_t q_dist_msg; // file pour la distance 
+QueueHandle_t q_dist_msg; // file pour la distance moteur pas à pas 
+QueueHandle_t q_angle_msg; // file pour l'angle du servo
+
 SemaphoreHandle_t Mutex;
 SemaphoreHandle_t Mutex_servo;
 AccelStepper stepper(AccelStepper::DRIVER, PIN_STEP, PIN_DIR);
@@ -46,9 +48,10 @@ void setup()
     Can1.begin();
     Can1.setBaudRate(1000000);
     queue_data = xQueueCreate(8, sizeof(CAN_message_t));
-    q_tx_msg = xQueueCreate(8, sizeof(CAN_message_t));
-    q_envoie_pos = xQueueCreate(1, sizeof(CAN_message_t));
-    q_dist_msg=xQueueCreate(8, sizeof(CAN_message_t));
+    q_tx_msg = xQueueCreate(8, sizeof(CAN_message_t)); 
+   // q_envoie_pos = xQueueCreate(1, sizeof(CAN_message_t));
+    q_dist_msg=xQueueCreate(3   , sizeof(CAN_message_t));
+    q_angle_msg=xQueueCreate(3, sizeof(CAN_message_t));
      pinMode(PIN_STBY, OUTPUT);
     pinMode(PIN_EN,   OUTPUT);
     pinMode(PIN_M0,   OUTPUT);
@@ -66,7 +69,7 @@ void setup()
 xTaskCreate(tacheCAN_RX,    "CAN_RX",    128, NULL, 1, NULL);
  xTaskCreate(passerelle_CAN, "passerelle", 256, NULL, 1, NULL);
  xTaskCreate(tacheCAN_TX,    "CAN_TX",    128, NULL, 1, NULL);
-xTaskCreate(gestion_servo,  "servo",     256, NULL, 1, NULL);
+xTaskCreate(gestion_servo,  "servo",   256  , NULL, 1, NULL);
 //xTaskCreate(gestion_moteur, "moteur",    256, NULL, 1, NULL);
 
     vTaskStartScheduler(); // lance le scheduler
@@ -133,7 +136,7 @@ void passerelle_CAN(void *pvParameters)
     int16_t angle; 
     uint8_t servo_id;
     int servo_degres;
-    int dist_moteur;
+  
 
     while (1)
     {
@@ -163,7 +166,7 @@ void passerelle_CAN(void *pvParameters)
         }
         if (CAN_RX_recue.id == 0x15) // ordre pour l'angle consigne
         {
-            xQueueSend(q_dist_msg,&CAN_RX_recue,0);
+            xQueueSend(q_angle_msg,&CAN_RX_recue,0);
         }
         // vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -178,19 +181,21 @@ void gestion_servo(void *pvParameters)
     int16_t angle_cons; // normaliser entre -160 et 160
     
     xSemaphoreTake(Mutex_servo, portMAX_DELAY);
-    my_servo.setTorqueOn();
+   // my_servo.setTorqueOn();
     xSemaphoreGive(Mutex_servo);
     while (1)
     {
 
-        if (xQueueReceive(q_dist_msg,&ordre_servo,0))
+        if (xQueueReceive(q_angle_msg,&ordre_servo,0))
         {
             angle_norm = (uint16_t)(ordre_servo.buf[0]| (ordre_servo.buf[1]<<8));
         angle_cons= angle_norm-160;
         xSemaphoreTake(Mutex, portMAX_DELAY);
         Serial.printf("angle consinge :%d\n", angle_cons);
         xSemaphoreGive(Mutex); 
-        xSemaphoreTake(Mutex_servo, portMAX_DELAY);     
+        xSemaphoreTake(Mutex_servo, portMAX_DELAY);  
+        //my_servo.clearError();
+        my_servo.setTorqueOn();   
         envoie_ordre(angle_cons, 5);
         xSemaphoreGive(Mutex_servo);
         }
@@ -207,12 +212,6 @@ void gestion_servo(void *pvParameters)
             erreur_servo.buf[0] = code_erreur;
             xQueueSend(q_tx_msg, &erreur_servo, portMAX_DELAY);
         }
-        if (abs(angle_cons-angle_arrive)<=1)
-         {
-            xSemaphoreTake(Mutex_servo, portMAX_DELAY);
-            my_servo.setTorqueOff();
-            xSemaphoreGive(Mutex_servo);
-        }
         vTaskDelay(pdMS_TO_TICKS(50));  
     }
 }
@@ -222,7 +221,7 @@ void envoie_ordre(int position_deg, float vitesse)
 
     uint16_t position_brute;
     float temps_ms;
-    uint8_t play_time;
+    uint16_t play_time;
     int pos_brute_depart = my_servo.getPosition();
     int pos_deg_depart = (pos_brute_depart - 512) * 0.325;
     int delta_pos;
@@ -238,8 +237,9 @@ void envoie_ordre(int position_deg, float vitesse)
     {
         play_time = 255;
     }
+    if (play_time < 1)   play_time = 1; 
     herkulex_bus.prepareIndividualMove();
-    my_servo.setPosition(position_brute, play_time);
+    my_servo.setPosition(position_brute, (uint8_t)play_time);
     herkulex_bus.executeMove();
 }
 
