@@ -36,6 +36,7 @@ void tacheCAN_TX(void *pvParameters);
 void gestion_servo(void *pvParameters);
 void tacheCAN_RX(void *pvParameters);
 void gestion_moteur(void *pvParameters);
+//void tache_securite(void *pvParameters);
 void setup()
 {
     Serial.begin(115200);
@@ -156,7 +157,7 @@ void passerelle_CAN(void *pvParameters)
         xQueueSend(q_tx_msg,&position,0);
         angle = (int16_t)(position.buf[1] | (position.buf[2] << 8));
         xSemaphoreTake(Mutex, portMAX_DELAY);
-        Serial.printf("la position du servo %02X est %d°\n", position.buf[0], angle);
+        Serial.printf("la position du servo est %d°\n", angle);
         xSemaphoreGive(Mutex);
         }
 
@@ -194,7 +195,6 @@ void gestion_servo(void *pvParameters)
         Serial.printf("angle consinge :%d\n", angle_cons);
         xSemaphoreGive(Mutex); 
         xSemaphoreTake(Mutex_servo, portMAX_DELAY);  
-        //my_servo.clearError();
         my_servo.setTorqueOn();   
         envoie_ordre(angle_cons, 5);
         xSemaphoreGive(Mutex_servo);
@@ -249,7 +249,7 @@ void gestion_moteur(void *pvParameters)
     int16_t pas;
     uint16_t vitesse;
       
-    stepper.setAcceleration(30);   
+    stepper.setAcceleration(120);   
  
    TickType_t xLastWakeTime = xTaskGetTickCount();   
 
@@ -268,6 +268,10 @@ void gestion_moteur(void *pvParameters)
         stepper.move(pas);           
         }
          stepper.run();
-         vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(1));   // période fixe de 1 ms
+         vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(20));   // période fixe de 1 ms
     }
 }
+// void tache_securite(void *pvParameters)
+// {
+
+// }
