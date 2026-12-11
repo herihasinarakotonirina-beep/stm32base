@@ -4,56 +4,65 @@
 #include <HerkulexServo.h>
 #include <AccelStepper.h>
 
-
 const int PIN_STEP = PA4;
 const int PIN_DIR  = PA3;
 const int PIN_EN   = PB1;
 const int PIN_STBY = PA5;
-const int PIN_M0 = PB0; 
-const int PIN_N1 = PA7;
-const int PIN_N2 = PA6;
-
+const int PIN_M0   = PB0; 
+const int PIN_N1   = PA7;
+const int PIN_N2   = PA6;
 
 HerkulexServoBus herkulex_bus(Serial1);
 HerkulexServo my_servo(herkulex_bus, 0xFD);
 
 STM32_CAN Can1(CAN1, DEF); // PA 11 et 12
 
-QueueHandle_t queue_data; // file pour les trames recues
+QueueHandle_t queue_data;   // file pour les trames recues
 QueueHandle_t q_envoie_pos; // file pour la position 
-QueueHandle_t q_tx_msg; // file pour les trames à envoyer
-QueueHandle_t q_dist_msg; // file pour la distance moteur pas à pas 
-QueueHandle_t q_angle_msg; // file pour l'angle du servo
+QueueHandle_t q_tx_msg;     // file pour les trames à envoyer
+QueueHandle_t q_dist_msg;   // file pour la distance moteur pas à pas
+QueueHandle_t q_angle_msg;  // file pour l'angle du servo
 
 SemaphoreHandle_t Mutex;
 SemaphoreHandle_t Mutex_servo;
 AccelStepper stepper(AccelStepper::DRIVER, PIN_STEP, PIN_DIR);
 
-void envoie_ordre(int position_deg, float vitesse);
+// Variables watchdog / sécurité (TickType_t = uint32_t pour éviter le débordement)
+volatile TickType_t last_time = 0; 
+volatile bool panne_servo = false;
+volatile bool systeme_actif = true;
 
- void passerelle_CAN(void *pvParameters);
+void envoie_ordre(int position_deg, float vitesse);
+void desactive_moteur(void);
+void active_moteur(void);
+
+void passerelle_CAN(void *pvParameters);
 void tacheCAN_TX(void *pvParameters);
 void gestion_servo(void *pvParameters);
 void tacheCAN_RX(void *pvParameters);
 void gestion_moteur(void *pvParameters);
-//void tache_securite(void *pvParameters);
+void tache_securite(void *pvParameters);
+
 void setup()
 {
     Serial.begin(115200);
     Serial1.setRx(PB_7);
     Serial1.setTx(PB_6);
     Serial1.begin(115200);
-    // Serial.println("Serial.begin");
+
     Mutex = xSemaphoreCreateMutex();
-    Mutex_servo=xSemaphoreCreateMutex();
+    Mutex_servo = xSemaphoreCreateMutex();
+
     Can1.begin();
     Can1.setBaudRate(1000000);
-    queue_data = xQueueCreate(4, sizeof(CAN_message_t));
-    q_tx_msg = xQueueCreate(4, sizeof(CAN_message_t)); 
-   // q_envoie_pos = xQueueCreate(1, sizeof(CAN_message_t));
-    q_dist_msg=xQueueCreate(3   , sizeof(CAN_message_t));
-    q_angle_msg=xQueueCreate(3, sizeof(CAN_message_t));
-     pinMode(PIN_STBY, OUTPUT);
+
+    queue_data  = xQueueCreate(4, sizeof(CAN_message_t));
+    q_tx_msg    = xQueueCreate(4, sizeof(CAN_message_t)); 
+    // q_envoie_pos = xQueueCreate(1, sizeof(CAN_message_t));
+    q_dist_msg  = xQueueCreate(3, sizeof(CAN_message_t));
+    q_angle_msg = xQueueCreate(3, sizeof(CAN_message_t));
+
+    pinMode(PIN_STBY, OUTPUT);
     pinMode(PIN_EN,   OUTPUT);
     pinMode(PIN_M0,   OUTPUT);
     pinMode(PIN_N1,   OUTPUT);
@@ -61,19 +70,21 @@ void setup()
 
     digitalWrite(PIN_STBY, HIGH); 
     digitalWrite(PIN_EN,   HIGH);   
-    digitalWrite(PIN_M0, LOW);    
-    digitalWrite(PIN_N1, LOW);
-    digitalWrite(PIN_N2, LOW);
+    digitalWrite(PIN_M0,   LOW);    
+    digitalWrite(PIN_N1,   LOW);
+    digitalWrite(PIN_N2,   LOW);
 
     stepper.enableOutputs();
 
-xTaskCreate(tacheCAN_RX,    "CAN_RX",    80, NULL, 3, NULL);
- xTaskCreate(passerelle_CAN, "passerelle", 210, NULL, 2, NULL);
- xTaskCreate(tacheCAN_TX,    "CAN_TX",    80, NULL, 2, NULL);
-xTaskCreate(gestion_servo,  "servo",   200  , NULL, 1, NULL);
-xTaskCreate(gestion_moteur, "moteur",    128, NULL, 4, NULL);
+    xTaskCreate(tacheCAN_RX,    "CAN_RX",     80,  NULL, 3, NULL);
+    xTaskCreate(passerelle_CAN, "passerelle", 210, NULL, 2, NULL);
+    xTaskCreate(tacheCAN_TX,    "CAN_TX",     80,  NULL, 2, NULL);
+    xTaskCreate(gestion_servo,  "servo",      200, NULL, 1, NULL);
+    // xTaskCreate(gestion_moteur, "moteur",  128, NULL, 4, NULL);
+    xTaskCreate(tache_securite, "securite",   128, NULL, 5, NULL);
 
-    vTaskStartScheduler(); // lance le scheduler
+    last_time = xTaskGetTickCount(); // Initialise le timer watchdog avant de démarrer
+    vTaskStartScheduler();           // Lance le scheduler
 
     // Affiche si y'a un problème de mémoire
     Serial.println("Insufficient RAM");
@@ -85,6 +96,7 @@ xTaskCreate(gestion_moteur, "moteur",    128, NULL, 4, NULL);
 void loop()
 {
 }
+
 void tacheCAN_TX(void *pvParameters)
 {
     CAN_message_t msg;
@@ -98,23 +110,19 @@ void tacheCAN_TX(void *pvParameters)
 
             if (msg.id == 0x20)
             {
-                 erreur = msg.buf[0];
+                erreur = msg.buf[0];
 
                 xSemaphoreTake(Mutex, portMAX_DELAY); 
-                if ((erreur & 0x10)==0x10) Serial.println("Alerte blocage");
-                if ((erreur & 0x04)==0x04) Serial.println("Alerte surchauffe");
-                if ((erreur & 0x01)==0x01) Serial.println("Alerte tension");
-                if ((erreur & 0x02)==0x02) Serial.println("Angle max dépassé");
-                if ((erreur & 0x08)==0x08) Serial.println("packet invalide");
-
+                if ((erreur & 0x10) == 0x10) Serial.println("Alerte blocage");
+                if ((erreur & 0x04) == 0x04) Serial.println("Alerte surchauffe");
+                if ((erreur & 0x01) == 0x01) Serial.println("Alerte tension");
+                if ((erreur & 0x02) == 0x02) Serial.println("Angle max dépassé");
+                if ((erreur & 0x08) == 0x08) Serial.println("packet invalide");
                 xSemaphoreGive(Mutex);
             }
         }
     }
 }
-
-    // vTaskDelay(pdMS_TO_TICKS(1000));
-
 
 void tacheCAN_RX(void *pvParameters)
 {
@@ -123,6 +131,11 @@ void tacheCAN_RX(void *pvParameters)
     {
         if (Can1.read(CAN_RX_msg))
         {
+            // Réarme le watchdog à chaque trame CAN valide reçue
+            if ((CAN_RX_msg.id == 0x44) || (CAN_RX_msg.id == 0x15) || (CAN_RX_msg.id == 0x10))
+            {
+                last_time = xTaskGetTickCount();  
+            }
             xQueueSend(queue_data, &CAN_RX_msg, portMAX_DELAY);
         }
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -133,11 +146,9 @@ void passerelle_CAN(void *pvParameters)
 {
     CAN_message_t CAN_RX_recue;
     CAN_message_t position;
-   // CAN_message_t distance;
     int16_t angle; 
     uint8_t servo_id;
     int servo_degres;
-  
 
     while (1)
     {
@@ -145,33 +156,35 @@ void passerelle_CAN(void *pvParameters)
 
         if (CAN_RX_recue.id == 0x44)
         {
-        xSemaphoreTake(Mutex_servo, portMAX_DELAY);
-        servo_id = my_servo.getID();
-        servo_degres = (my_servo.getPosition() - 512) * 0.325;
-        xSemaphoreGive(Mutex_servo);
-        position.id = 0x100;
-        position.len = 3;
-        position.buf[0] = (uint8_t)(servo_id); 
-        position.buf[1] = (uint8_t)(servo_degres);
-        position.buf[2] = (uint8_t)(servo_degres >> 8);    
-        xQueueSend(q_tx_msg,&position,0);
-        angle = (int16_t)(position.buf[1] | (position.buf[2] << 8));
-        xSemaphoreTake(Mutex, portMAX_DELAY);
-        Serial.printf("la position du servo est %d°\n", angle);
-        xSemaphoreGive(Mutex);
+            xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50));
+            servo_id = my_servo.getID();
+            servo_degres = (my_servo.getPosition() - 512) * 0.325;
+            xSemaphoreGive(Mutex_servo);
+
+            position.id = 0x100;
+            position.len = 3;
+            position.buf[0] = (uint8_t)(servo_id); 
+            position.buf[1] = (uint8_t)(servo_degres);
+            position.buf[2] = (uint8_t)(servo_degres >> 8);    
+            xQueueSend(q_tx_msg, &position, 0);
+
+            angle = (int16_t)(position.buf[1] | (position.buf[2] << 8));
+            xSemaphoreTake(Mutex, portMAX_DELAY);
+            Serial.printf("la position du servo est %d°\n", angle);
+            xSemaphoreGive(Mutex);
         }
 
-        if(CAN_RX_recue.id == 0x10) // ordre pour la distance du pas à pas 
+        if (CAN_RX_recue.id == 0x10) // ordre pour la distance du pas à pas 
         {   
-            xQueueSend(q_dist_msg,&CAN_RX_recue,0);
+            xQueueSend(q_dist_msg, &CAN_RX_recue, 0);
         }
         if (CAN_RX_recue.id == 0x15) // ordre pour l'angle consigne
         {
-            xQueueSend(q_angle_msg,&CAN_RX_recue,0);
+            xQueueSend(q_angle_msg, &CAN_RX_recue, 0);
         }
-        // vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
+
 void gestion_servo(void *pvParameters)
 {
     CAN_message_t erreur_servo;
@@ -180,64 +193,67 @@ void gestion_servo(void *pvParameters)
     HerkulexStatusDetail details;   
     int16_t angle_norm; // angle entre 0 et 360
     int16_t angle_cons; // normaliser entre -160 et 160
-    
-    xSemaphoreTake(Mutex_servo, portMAX_DELAY);
-   // my_servo.setTorqueOn();
-    xSemaphoreGive(Mutex_servo);
+
     while (1)
     {
-
-        if (xQueueReceive(q_angle_msg,&ordre_servo,0))
+        if (!systeme_actif)
         {
-            angle_norm = (uint16_t)(ordre_servo.buf[0]| (ordre_servo.buf[1]<<8));
-        angle_cons= angle_norm-160;
-        xSemaphoreTake(Mutex, portMAX_DELAY);
-        Serial.printf("angle consinge :%d\n", angle_cons);
-        xSemaphoreGive(Mutex); 
-        xSemaphoreTake(Mutex_servo, portMAX_DELAY);  
-        my_servo.setTorqueOn();   
-        envoie_ordre(angle_cons, 5);
-        xSemaphoreGive(Mutex_servo);
+            xQueueReset(q_angle_msg);
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        else 
+        {
+                    if (xQueueReceive(q_angle_msg, &ordre_servo, 0))
+        {
+            angle_norm = (uint16_t)(ordre_servo.buf[0] | (ordre_servo.buf[1] << 8));
+            angle_cons = angle_norm - 160;
+
+            xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50));  
+            envoie_ordre(angle_cons, 5);
+            xSemaphoreGive(Mutex_servo);
         }
   
         erreur_servo.id = 0x20;
         erreur_servo.len = 1;
-        xSemaphoreTake(Mutex_servo, portMAX_DELAY);
+
+        xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50));
         my_servo.getStatus(erreur, details);
-         int16_t angle_arrive= (my_servo.getPosition() - 512) * 0.325;
+        int16_t angle_arrive = (my_servo.getPosition() - 512) * 0.325;
         uint8_t code_erreur = static_cast<uint8_t>(erreur);
         xSemaphoreGive(Mutex_servo);
-        if ((code_erreur != 0x00))
+
+        if (code_erreur != 0x00)
         {
+            panne_servo = true;
             erreur_servo.buf[0] = code_erreur;
-            xQueueSend(q_tx_msg, &erreur_servo, portMAX_DELAY);
+            xQueueSend(q_tx_msg, &erreur_servo, 0);
         }
+        }
+
         vTaskDelay(pdMS_TO_TICKS(50));  
     }
 }
 
 void envoie_ordre(int position_deg, float vitesse)
 {
-
     uint16_t position_brute;
     float temps_ms;
     uint16_t play_time;
     int pos_brute_depart = my_servo.getPosition();
     int pos_deg_depart = (pos_brute_depart - 512) * 0.325;
     int delta_pos;
-    if (position_deg > 155)
-        position_deg = 155;
-    if (position_deg < -155)
-        position_deg = -155;
+
+    if (position_deg > 155)  position_deg = 155;
+    if (position_deg < -155) position_deg = -155;
+
     position_brute = 512 + ((position_deg) / 0.325);
     delta_pos = abs(position_deg - pos_deg_depart);
     temps_ms = (delta_pos / vitesse) * 1000;
     play_time = temps_ms / 11.2;
-    if (play_time > 255)
-    {
-        play_time = 255;
-    }
+
+    if (play_time > 255) play_time = 255;
     if (play_time < 1)   play_time = 1; 
+
     herkulex_bus.prepareIndividualMove();
     my_servo.setPosition(position_brute, (uint8_t)play_time);
     herkulex_bus.executeMove();
@@ -249,29 +265,86 @@ void gestion_moteur(void *pvParameters)
     int16_t pas;
     uint16_t vitesse;
       
-    stepper.setAcceleration(120);   
- 
-   TickType_t xLastWakeTime = xTaskGetTickCount();   
+    stepper.setAcceleration(100);   
+    TickType_t xLastWakeTime = xTaskGetTickCount();   
 
     while (1)
     {
-        if (xQueueReceive(q_dist_msg, &CAN_distance, 0) == pdTRUE)
+        if (!systeme_actif)
         {
-            
-        pas = (uint16_t)(CAN_distance.buf[0] | (CAN_distance.buf[1] << 8));
-        vitesse= (uint16_t)(CAN_distance.buf[2]);
-        stepper.setMaxSpeed(vitesse); 
-        // xSemaphoreTake(Mutex, portMAX_DELAY);
-        // Serial.printf("la distance  est %d\n", pas);
-        // Serial.printf("vitesse : %d\n", vitesse);
-        // xSemaphoreGive(Mutex);
-        stepper.move(pas);           
+            xQueueReset(q_dist_msg);
+            stepper.stop();
+            vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(1));
         }
-         stepper.run();
-         vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(20));   // période fixe de 1 ms
+        else 
+        {
+             if (xQueueReceive(q_dist_msg, &CAN_distance, 0) == pdTRUE)
+        {
+            pas     = (uint16_t)(CAN_distance.buf[0] | (CAN_distance.buf[1] << 8));
+            vitesse = (uint16_t)(CAN_distance.buf[2] | (CAN_distance.buf[3] << 8));
+            stepper.setMaxSpeed(vitesse); 
+            stepper.move(pas);           
+        }
+        stepper.run();
+        }
+        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(1)); // période fixe de 1 ms
     }
 }
-// void tache_securite(void *pvParameters)
-// {
 
-// }
+void tache_securite(void *pvParameters)
+{
+    TickType_t time_disable = 0;
+
+    while (1)
+    {
+        TickType_t now = xTaskGetTickCount();
+        bool timeout_can = ((now - last_time) >= pdMS_TO_TICKS(3000));
+
+        if ((panne_servo == true || timeout_can == true) && (systeme_actif == true))
+        {
+            systeme_actif = false;
+            desactive_moteur();
+            time_disable = now;
+
+            xSemaphoreTake(Mutex, portMAX_DELAY);
+            if (panne_servo) Serial.println(" desactive");
+            if (timeout_can) Serial.println(" desactive");
+            xSemaphoreGive(Mutex);
+        }
+        else if ((systeme_actif == false) && ((now - time_disable) >= pdMS_TO_TICKS(3000)))
+        {
+            panne_servo = false;
+            last_time = xTaskGetTickCount(); 
+            active_moteur();
+            systeme_actif = true;
+
+            xSemaphoreTake(Mutex, portMAX_DELAY);
+            Serial.println("SECURITE : active");
+            xSemaphoreGive(Mutex);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+void desactive_moteur(void)
+{
+    if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50)) == pdTRUE)
+    {
+        my_servo.setTorqueOff();
+        xSemaphoreGive(Mutex_servo);
+    }
+    digitalWrite(PIN_EN, LOW);
+}
+
+void active_moteur(void)
+{
+    if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50)) == pdTRUE)
+    {
+        my_servo.reboot();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        my_servo.setTorqueOn();
+        xSemaphoreGive(Mutex_servo);
+    }
+    digitalWrite(PIN_EN, HIGH);
+}
