@@ -33,6 +33,7 @@ volatile bool panne_servo = false;
 volatile bool systeme_actif = true;
 
 void envoie_ordre(int position_deg, float vitesse);
+uint8_t lire_erreur_servo(void);
 void desactive_moteur(void);
 void active_moteur(void);
 
@@ -118,6 +119,7 @@ void tacheCAN_TX(void *pvParameters)
                 if ((erreur & 0x01) == 0x01) Serial.println("Alerte tension");
                 if ((erreur & 0x02) == 0x02) Serial.println("Angle max dépassé");
                 if ((erreur & 0x08) == 0x08) Serial.println("packet invalide");
+                if ((erreur & 0x80) == 0x80) Serial.println("Servo ne repond pas");
                 xSemaphoreGive(Mutex);
             }
         }
@@ -156,7 +158,8 @@ void passerelle_CAN(void *pvParameters)
 
         if (CAN_RX_recue.id == 0x44)
         {
-            xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50));
+            if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50)) != pdTRUE)
+                continue;
             servo_id = my_servo.getID();
             servo_degres = (my_servo.getPosition() - 512) * 0.325;
             xSemaphoreGive(Mutex_servo);
@@ -189,8 +192,6 @@ void gestion_servo(void *pvParameters)
 {
     CAN_message_t erreur_servo;
     CAN_message_t ordre_servo;
-    HerkulexStatusError erreur;
-    HerkulexStatusDetail details;   
     int16_t angle_norm; // angle entre 0 et 360
     int16_t angle_cons; // normaliser entre -160 et 160
 
@@ -208,19 +209,22 @@ void gestion_servo(void *pvParameters)
             angle_norm = (uint16_t)(ordre_servo.buf[0] | (ordre_servo.buf[1] << 8));
             angle_cons = angle_norm - 160;
 
-            xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50));  
-            envoie_ordre(angle_cons, 5);
-            xSemaphoreGive(Mutex_servo);
+            if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50)) == pdTRUE)
+            {
+                envoie_ordre(angle_cons, 5);
+                xSemaphoreGive(Mutex_servo);
+            }
         }
-  
+
         erreur_servo.id = 0x20;
         erreur_servo.len = 1;
 
-        xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50));
-        my_servo.getStatus(erreur, details);
-        int16_t angle_arrive = (my_servo.getPosition() - 512) * 0.325;
-        uint8_t code_erreur = static_cast<uint8_t>(erreur);
-        xSemaphoreGive(Mutex_servo);
+        uint8_t code_erreur = 0x00;
+        if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50)) == pdTRUE)
+        {
+            code_erreur = lire_erreur_servo();
+            xSemaphoreGive(Mutex_servo);
+        }
 
         if (code_erreur != 0x00)
         {
@@ -232,6 +236,17 @@ void gestion_servo(void *pvParameters)
 
         vTaskDelay(pdMS_TO_TICKS(50));  
     }
+}
+
+// Lit le registre d'erreur du servo.
+// getStatus() ne dit pas si le servo a répondu : sans réponse il renvoie de vieux octets
+// (souvent != 0) -> fausse panne. Ici on renvoie 0x80 si le servo ne répond pas.
+uint8_t lire_erreur_servo(void)
+{
+    HerkulexPacket reponse;
+    if (!herkulex_bus.sendPacketAndReadResponse(reponse, 0xFD, HerkulexCommand::Stat))
+        return 0x80; // servo ne répond pas (6 essais faits par la bibliothèque)
+    return reponse.data[0];
 }
 
 void envoie_ordre(int position_deg, float vitesse)
@@ -307,14 +322,16 @@ void tache_securite(void *pvParameters)
             time_disable = now;
 
             xSemaphoreTake(Mutex, portMAX_DELAY);
-            if (panne_servo) Serial.println(" desactive");
-            if (timeout_can) Serial.println(" desactive");
+            if (panne_servo) Serial.println("SECURITE : desactive (panne servo)");
+            if (timeout_can) Serial.println("SECURITE : desactive (timeout CAN)");
             xSemaphoreGive(Mutex);
         }
-        else if ((systeme_actif == false) && ((now - time_disable) >= pdMS_TO_TICKS(3000)))
+        // On ne réactive que si le bus CAN est revenu (timeout_can == false).
+        // Avant : réactivation sans condition + last_time remis à zéro -> le timeout CAN
+        // était masqué et le système faisait arrêt/marche toutes les 3 s.
+        else if ((systeme_actif == false) && ((now - time_disable) >= pdMS_TO_TICKS(3000)) && (timeout_can == false))
         {
             panne_servo = false;
-            last_time = xTaskGetTickCount(); 
             active_moteur();
             systeme_actif = true;
 
@@ -327,22 +344,24 @@ void tache_securite(void *pvParameters)
     }
 }
 
+// Attente du mutex : 1000 ms au lieu de 50 ms, car si le servo ne répond pas
+// gestion_servo garde le mutex ~600 ms (6 essais x 100 ms) -> avant, le couple n'était pas coupé.
 void desactive_moteur(void)
 {
-    if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50)) == pdTRUE)
+    digitalWrite(PIN_EN, LOW);
+    if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(1000)) == pdTRUE)
     {
         my_servo.setTorqueOff();
         xSemaphoreGive(Mutex_servo);
     }
-    digitalWrite(PIN_EN, LOW);
 }
 
 void active_moteur(void)
 {
-    if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(50)) == pdTRUE)
+    if (xSemaphoreTake(Mutex_servo, pdMS_TO_TICKS(1000)) == pdTRUE)
     {
         my_servo.reboot();
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(500)); // laisse le temps au servo de redémarrer
         my_servo.setTorqueOn();
         xSemaphoreGive(Mutex_servo);
     }
