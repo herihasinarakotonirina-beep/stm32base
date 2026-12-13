@@ -17,8 +17,8 @@ Le système repose sur une architecture multi-tâches synchronisée par des file
 ## État d'avancement
 - [x] Communication Bus CAN (`1 Mbit/s`) et passerelle de routage multi-tâches
 - [x] Commande, lecture de position et diagnostic des servomoteurs Herkulex (UART)
-- [ ] Mise au point et validation du pilotage du moteur pas à pas (`AccelStepper`)
-- [ ] Intégration simultanée des tâches `gestion_servo` et `gestion_moteur`
+- [x] Mise au point et validation du pilotage du moteur pas à pas (`AccelStepper`)
+- [x] Intégration simultanée des tâches `gestion_servo` et `gestion_moteur`
 - [ ] Ajout de la sécurité matérielle par Watchdog
 
 ## Matériel et bibliothèques
