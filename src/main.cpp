@@ -28,10 +28,8 @@ AccelStepper stepper(AccelStepper::DRIVER, PIN_STEP, PIN_DIR);
 
 // Variables watchdog / sécurité
 volatile TickType_t last_time = 0;
-volatile TickType_t last_receive = 0;
 volatile bool panne_servo = false;
 volatile bool systeme_actif = true;
-//volatile bool no_reponse_servo = false;
 
 void envoie_ordre(int position_deg, float vitesse);
 // uint8_t lire_erreur_servo(void);
@@ -58,7 +56,8 @@ void setup()
     Can1.begin();
     Can1.setBaudRate(1000000);
 
-    queue_data = xQueueCreate(8, sizeof(CAN_message_t));
+    // Files réduites au strict nécessaire pour économiser le heap
+    queue_data = xQueueCreate(3, sizeof(CAN_message_t));
     q_tx_msg = xQueueCreate(3, sizeof(CAN_message_t));
     q_dist_msg = xQueueCreate(2, sizeof(CAN_message_t));
     q_angle_msg = xQueueCreate(2, sizeof(CAN_message_t));
@@ -173,11 +172,7 @@ void passerelle_CAN(void *pvParameters)
                     position.buf[0] = (uint8_t)(servo_id);
                     position.buf[1] = (uint8_t)(servo_degres);
                     position.buf[2] = (uint8_t)(servo_degres >> 8);
-
-                     if (xQueueSend(q_tx_msg, &position, 0))
-                     {
-                        last_receive=xTaskGetTickCount();
-                     }
+                    xQueueSend(q_tx_msg, &position, 0);
 
                     angle = (int16_t)(position.buf[1] | (position.buf[2] << 8));
                     xSemaphoreTake(Mutex, portMAX_DELAY);
@@ -334,9 +329,8 @@ void tache_securite(void *pvParameters)
     {
         TickType_t now = xTaskGetTickCount();
         bool timeout_can = ((now - last_time) >= pdMS_TO_TICKS(500));
-        bool no_reponse_servo=((now - last_receive) >= pdMS_TO_TICKS(500));
 
-        if ((panne_servo == true || timeout_can == true || no_reponse_servo == true) && (systeme_actif == true))
+        if ((panne_servo == true || timeout_can == true) && (systeme_actif == true))
         {
             systeme_actif = false;
             desactive_moteur();
